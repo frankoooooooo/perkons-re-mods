@@ -1,52 +1,8 @@
 {
  "format": 1,
  "repo": "frankoooooooo/perkons-re-mods",
- "description": "Off-grid, an unquantized sequencer mod, plus Zv\u0101rgulis, a circuit-modelled hi-hat voice (808 / 909 / CR-78), and Plauksta, a hand-drum voice (808 conga / membrane / tabla), for the Perkons HD-01",
+ "description": "Zv\u0101rgulis, a circuit-modelled hi-hat voice (808 / 909 / CR-78), and Plauksta, a hand-drum voice (808 conga / membrane / tabla), for the Perkons HD-01",
  "mods": [
-  {
-   "id": "off-grid",
-   "dir": "off-grid",
-   "title": "OFF-GRID",
-   "summary": "PLAY STEPS OFF THE GRID: THE TRIGGER KEYS AND MIDI NOTES RECORD YOUR HITS EARLY OR LATE, AS PLAYED (CONFIG ROW 3 STEP 13), AND HOLD A STEP + TURN TEMPO TO MOVE IT EARLY OR LATE (CONFIG ROW 3 STEP 12).",
-   "readme": "off-grid/README.md",
-   "patches": [
-    "off_grid"
-   ],
-   "code": "og",
-   "kind": "mod",
-   "requires": [],
-   "conflicts": [],
-   "target": "1.3.0",
-   "controls": [
-    {
-     "combo": "ROW 3 STEP 13",
-     "page": "CONFIG",
-     "does": "TURNS OFF-GRID RECORDING ON OR OFF"
-    },
-    {
-     "combo": "ROW 3 STEP 12",
-     "page": "CONFIG",
-     "does": "TURNS TEMPO EDITING ON OR OFF"
-    },
-    {
-     "combo": "STEP + TEMPO",
-     "page": "MAIN",
-     "does": "HOLD A STEP, TURN TEMPO: PLAYS THE STEP EARLY OR LATE"
-    }
-   ],
-   "memory": {
-    "v1.3.0": {
-     "ram": {
-      "store": {
-       "frankoooooooo/perkons-re-mods:off-grid/src/m4/record.c:.pk_axi": 4,
-       "frankoooooooo/perkons-re-mods:off-grid/src/m4/tempo_edit.c:.pk_axi": 16
-      }
-     },
-     "takeovers": {},
-     "borrows": {}
-    }
-   }
-  },
   {
    "id": "voice-plauksta",
    "dir": "voice-plauksta",
@@ -64,7 +20,11 @@
    "controls": [],
    "memory": {
     "v1.3.0": {
-     "ram": {},
+     "ram": {
+      "m7code": {
+       "frankoooooooo/perkons-re-mods:voice-plauksta/src/m7/plauksta.c:code": 3900
+      }
+     },
      "takeovers": {},
      "borrows": {}
     }
@@ -87,7 +47,11 @@
    "controls": [],
    "memory": {
     "v1.3.0": {
-     "ram": {},
+     "ram": {
+      "m7code": {
+       "frankoooooooo/perkons-re-mods:voice-zvargulis/src/m7/zvargulis.c:code": 3900
+      }
+     },
      "takeovers": {},
      "borrows": {}
     }
