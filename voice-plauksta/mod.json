@@ -3,7 +3,7 @@
     {
       "id": "voice-plauksta",
       "title": "Plauksta",
-      "summary": "HAND DRUMS. TOP SWITCH SELECTS 808 CONGA, MODAL MEMBRANE OR TABLA. P1 STRIKE, P2 HAND.",
+      "summary": "HAND DRUMS. TOP SWITCH SELECTS 808 CONGA, MODAL MEMBRANE OR TABLA, BOTTOM THE DRUM OR STROKE. P1 STRIKE, P2 HAND.",
       "patches": [
         "voice_plauksta"
       ],

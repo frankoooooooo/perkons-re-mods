@@ -51,7 +51,7 @@
    "id": "voice-plauksta",
    "dir": "voice-plauksta",
    "title": "Plauksta",
-   "summary": "HAND DRUMS. TOP SWITCH SELECTS 808 CONGA, MODAL MEMBRANE OR TABLA. P1 STRIKE, P2 HAND.",
+   "summary": "HAND DRUMS. TOP SWITCH SELECTS 808 CONGA, MODAL MEMBRANE OR TABLA, BOTTOM THE DRUM OR STROKE. P1 STRIKE, P2 HAND.",
    "readme": "voice-plauksta/README.md",
    "patches": [
     "voice_plauksta"
@@ -74,7 +74,7 @@
    "id": "voice-zvargulis",
    "dir": "voice-zvargulis",
    "title": "Zvargulis",
-   "summary": "CIRCUIT-MODELLED HI-HATS. TOP SWITCH SELECTS 808, 909 OR CR-78. P1 METAL, P2 CHARACTER.",
+   "summary": "CIRCUIT-MODELLED HI-HATS. TOP SWITCH SELECTS 808, 909 OR CR-78, BOTTOM CLOSED, OPEN OR CYMBAL. P1 METAL, P2 CHARACTER.",
    "readme": "voice-zvargulis/README.md",
    "patches": [
     "voice_zvargulis"

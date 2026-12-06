@@ -3,7 +3,7 @@
     {
       "id": "voice-zvargulis",
       "title": "Zvargulis",
-      "summary": "CIRCUIT-MODELLED HI-HATS. TOP SWITCH SELECTS 808, 909 OR CR-78. P1 METAL, P2 CHARACTER.",
+      "summary": "CIRCUIT-MODELLED HI-HATS. TOP SWITCH SELECTS 808, 909 OR CR-78, BOTTOM CLOSED, OPEN OR CYMBAL. P1 METAL, P2 CHARACTER.",
       "patches": [
         "voice_zvargulis"
       ],

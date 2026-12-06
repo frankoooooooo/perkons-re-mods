@@ -34,6 +34,9 @@ SR = 48000
 POS1, POS2, POS3 = 1, 0, 2           # switch values for panel positions 1, 2, 3
 E808, E909, ECR78 = POS1, POS2, POS3
 ENGINES = (E808, E909, ECR78)
+CLOSED, OPEN, CYMBAL = POS1, POS2, POS3
+MODES = (CLOSED, OPEN, CYMBAL)
+T60_RANGE = {CLOSED: (0.015, 0.3), OPEN: (0.12, 2.5), CYMBAL: (0.6, 8.0)}     # DECAY 0 .. just below the drone
 DRONE = 4095
 
 
@@ -61,8 +64,20 @@ def brightness(seg):
     return (sum(v * v for v in d) / len(d)) ** .5 / rms
 
 
-def t60_of_knob(d):
-    return 0.015 * 2 ** (d / 4095 / 0.99 * math.log2(2.5 / 0.015))
+def t60_of_knob(d, mode=OPEN):
+    lo, hi = T60_RANGE[mode]
+    return lo * 2 ** (d / 4095 / 0.99 * math.log2(hi / lo))
+
+
+def tail_t60(x, w=480):
+    """T60 (s) of the tail: the slope once the envelope is 15-45 dB down."""
+    e = env(x, w)
+    pk = max(e)
+    pts = [(i * w / SR, 20 * math.log10(v / pk)) for i, v in enumerate(e) if v and -45 < 20 * math.log10(v / pk) < -15]
+    n = len(pts)
+    mx, my = sum(p[0] for p in pts) / n, sum(p[1] for p in pts) / n
+    slope = sum((p[0] - mx) * (p[1] - my) for p in pts) / (sum((p[0] - mx) ** 2 for p in pts) or 1)
+    return -60 / slope if slope < 0 else float('inf')
 
 
 @unittest.skipUnless(shutil.which('arm-none-eabi-gcc'), 'arm-none-eabi-gcc not installed')
@@ -89,14 +104,14 @@ class TestZvargulis(unittest.TestCase):
         e.audio(960)
         return e
 
-    def play(self, e, params, algo=E808, note=36, vel=127, n=4800, out=0, trig=True, mute=0):
+    def play(self, e, params, algo=E808, mode=OPEN, note=36, vel=127, n=4800, out=0, trig=True, mute=0):
         voices = [{'params': [2048] * 4} for _ in range(4)]
-        voices[out] = {'params': list(params), 'algo': algo, 'mode': POS1, 'mute': mute}
+        voices[out] = {'params': list(params), 'algo': algo, 'mode': mode, 'mute': mute}
         e.send_voice_state(voices)
         e.pump()
         if trig:
             am = [(0, 0)] * 4
-            am[out] = (algo, POS1)
+            am[out] = (algo, mode)
             e.send_triggers([o == out for o in range(4)], am, vel, note)
         return e.audio(n)[out]
 
@@ -113,24 +128,25 @@ class TestZvargulis(unittest.TestCase):
             build_patched(self.stock, ['voice_zvargulis'], self.tmp + '/b')
 
     # -- sound ------------------------------------------------------------------------------
-    def test_every_engine_sounds_and_differs(self):
-        out = {a: self.play(self.machine(), [2048, 2048, 2048, 2048], algo=a) for a in ENGINES}
-        for a, x in out.items():
-            with self.subTest(engine=a):
+    def test_every_engine_and_mode_sounds_and_differs(self):
+        out = {(a, m): self.play(self.machine(), [2048, 2048, 2048, 2048], algo=a, mode=m, n=9600)
+               for a in ENGINES for m in MODES}
+        for k, x in out.items():
+            with self.subTest(engine_mode=k):
                 self.assertGreater(max(map(abs, x)), 3000)
                 self.assertLess(max(map(abs, x)), 16000)
-        self.assertNotEqual(out[E808], out[E909])
-        self.assertNotEqual(out[E909], out[ECR78])
+        self.assertEqual(len({tuple(x) for x in out.values()}), 9, 'nine different sounds')
 
     def test_knob_corners_stay_bounded(self):
-        """Every engine at 0 / 2048 / 4095 on all four knobs: sound, no clipping."""
+        """Every engine and mode at 0 / 2048 / 4095 on all four knobs: sound, no clipping."""
         for a in ENGINES:
-            e = self.machine()
-            for params in itertools.product((0, 2048, 4095), repeat=4):
-                with self.subTest(engine=a, params=params):
-                    x = self.play(e, params, algo=a, n=1440)
-                    self.assertLess(max(map(abs, x)), 32000)
-                    self.assertGreater(max(map(abs, x)), 300)
+            for m in MODES:
+                e = self.machine()
+                for params in itertools.product((0, 2048, 4095), repeat=4):
+                    with self.subTest(engine=a, mode=m, params=params):
+                        x = self.play(e, params, algo=a, mode=m, n=1440)
+                        self.assertLess(max(map(abs, x)), 32000)
+                        self.assertGreater(max(map(abs, x)), 300)
 
     def test_macros_change_every_engine(self):
         for a in ENGINES:
@@ -168,43 +184,64 @@ class TestZvargulis(unittest.TestCase):
 
     # -- envelope ---------------------------------------------------------------------------
     def test_decay_range(self):
+        """Closed and open: one exponential fall, T60 from the mode's range."""
         for a in (E808, ECR78):
-            for d in (0, 2048):
-                with self.subTest(engine=a, decay=d):
-                    x = self.play(self.machine(), [2048, d, 2048, 2048], algo=a, n=24000)
-                    self.assertLess(abs(math.log(t60(x) / t60_of_knob(d))), math.log(1.4), t60(x))
+            for m in (CLOSED, OPEN):
+                for d in (0, 2048):
+                    with self.subTest(engine=a, mode=m, decay=d):
+                        x = self.play(self.machine(), [2048, d, 2048, 2048], algo=a, mode=m, n=36000)
+                        self.assertLess(abs(math.log(t60(x) / t60_of_knob(d, m))), math.log(1.4), t60(x))
 
-    def test_909_falls_linearly_to_silence(self):
+    def test_cymbal_falls_in_two_stages(self):
+        """A quick first drop, then the tail at the T60 DECAY sets (0.6 s at the left)."""
+        for a in ENGINES:
+            with self.subTest(engine=a):
+                x = self.play(self.machine(), [2048, 0, 2048, 2048], algo=a, mode=CYMBAL, n=72000)
+                self.assertLess(abs(math.log(tail_t60(x) / 0.6)), math.log(1.5), tail_t60(x))
+                e_ = env(x)
+                self.assertLess(e_[20], 0.5 * max(e_), 'the first stage drops fast (by 200 ms)')
+
+    def test_909_closed_falls_linearly_to_silence(self):
         for d in (0, 2048):
             with self.subTest(decay=d):
-                x = self.play(self.machine(), [2048, d, 2048, 2048], algo=E909, n=24000)
+                x = self.play(self.machine(), [2048, d, 2048, 2048], algo=E909, mode=CLOSED, n=24000)
                 end = max(i for i, v in enumerate(x) if v) / SR
-                self.assertLess(abs(math.log(end / t60_of_knob(d))), math.log(1.3), end)
+                self.assertLess(abs(math.log(end / t60_of_knob(d, CLOSED))), math.log(1.3), end)
+
+    def test_808_cymbal_is_darker_than_open(self):
+        """The cymbal's low band and lower high-pass."""
+        b = {m: brightness(self.play(self.machine(), [2048, DRONE, 2048, 2048], mode=m, n=4800)[480:])
+             for m in (OPEN, CYMBAL)}
+        self.assertLess(b[CYMBAL], 0.9 * b[OPEN])
 
     def test_drone_holds(self):
         for a in ENGINES:
-            with self.subTest(engine=a):
-                e_ = env(self.play(self.machine(), [2048, DRONE, 2048, 2048], algo=a, n=24000))
-                self.assertGreater(min(e_[5:]), 0.4 * max(e_), 'maximum DECAY holds')
+            for m in MODES:
+                with self.subTest(engine=a, mode=m):
+                    e_ = env(self.play(self.machine(), [2048, DRONE, 2048, 2048], algo=a, mode=m, n=24000))
+                    self.assertGreater(min(e_[5:]), 0.4 * max(e_), 'maximum DECAY holds')
 
     def test_silent_after_short_decay(self):
         for a in ENGINES:
-            with self.subTest(engine=a):
-                x = self.play(self.machine(), [2048, 0, 2048, 2048], algo=a, n=24000)
-                self.assertEqual(max(map(abs, x[-4800:])), 0)
+            for m in (CLOSED, OPEN):
+                with self.subTest(engine=a, mode=m):
+                    x = self.play(self.machine(), [2048, 0, 2048, 2048], algo=a, mode=m, n=24000)
+                    self.assertEqual(max(map(abs, x[-4800:])), 0)
 
-    def test_closed_after_open_chokes(self):
-        e = self.machine()
-        self.play(e, [2048, 3800, 2048, 2048], n=4800)                 # open, ringing
-        x = self.play(e, [2048, 0, 2048, 2048], n=14400)               # closed on the same voice
-        self.assertEqual(max(map(abs, x[-4800:])), 0, 'the open tail is cut')
+    def test_closed_after_open_and_cymbal_chokes(self):
+        for m in (OPEN, CYMBAL):
+            with self.subTest(mode=m):
+                e = self.machine()
+                self.play(e, [2048, 3800, 2048, 2048], mode=m, n=4800)          # ringing
+                x = self.play(e, [2048, 0, 2048, 2048], mode=CLOSED, n=14400)   # closed on the same voice
+                self.assertEqual(max(map(abs, x[-4800:])), 0, 'the tail is cut')
 
     def test_retrigger_does_not_click(self):
         for a in ENGINES:
             with self.subTest(engine=a):
                 e = self.machine()
                 self.play(e, [2048, 3800, 2048, 2048], algo=a, n=64, trig=False)
-                am = [(a, POS1)] + [(0, 0)] * 3
+                am = [(a, OPEN)] + [(0, 0)] * 3
                 e.send_triggers([1, 0, 0, 0], am, 127, 36)
                 first = stream(e, 2304)                     # a multiple of 64: nothing dropped
                 e.send_triggers([1, 0, 0, 0], am, 127, 36)
@@ -231,19 +268,19 @@ class TestZvargulis(unittest.TestCase):
     def test_cpu(self):
         heaviest = {E808: [4095, DRONE, 4095, 4095], E909: [4095, DRONE, 4095, 0],
                     ECR78: [4095, DRONE, 4095, 4095]}
-        for a, params in heaviest.items():
-            with self.subTest(engine=a):
+        for (a, params), m in itertools.product(heaviest.items(), MODES):
+            with self.subTest(engine=a, mode=m):
                 e = self.machine()
-                self.play(e, params, algo=a, n=960)
+                self.play(e, params, algo=a, mode=m, n=960)
                 base = verify.boot(self.img, self.sym)
-                self.play(base, params, algo=a, n=960)
+                self.play(base, params, algo=a, mode=m, n=960)
                 counts = []
-                for m in (e, base):
-                    m.count_insns(True)
-                    m.insn_count = 0
-                    m.audio(960)
-                    counts.append(m.insn_count / 960)
-                    m.count_insns(False)
+                for sysm in (e, base):
+                    sysm.count_insns(True)
+                    sysm.insn_count = 0
+                    sysm.audio(960)
+                    counts.append(sysm.insn_count / 960)
+                    sysm.count_insns(False)
                 extra = counts[0] - counts[1]
-                print(f'\nZvargulis engine {a}: ~{extra:.0f} instructions per sample more than stock output 1')
+                print(f'\nZvargulis engine {a} mode {m}: ~{extra:.0f} instructions per sample more than stock output 1')
                 self.assertLess(extra, 800)

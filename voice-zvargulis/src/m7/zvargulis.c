@@ -4,9 +4,11 @@
  *
  *   ALGO     808 (six squares, two band-passes) / 909 (ring-modulated metal, crushed to
  *            6 bits) / CR-78 (tuned noise)                   positions 1 / 2 / 3
- *   MODE     not used yet (planned: closed / open / cymbal, see README)
+ *   MODE     closed / open / cymbal                         positions 1 / 2 / 3
  *   TUNE     moves the whole metal cluster (oscillators and filters), +-1 octave
- *   DECAY    15 ms .. 2.5 s (closed through open), log; fully right holds (drone)
+ *   DECAY    closed 15-300 ms, open 120 ms-2.5 s, cymbal 0.6-8 s, log; fully right holds
+ *            (drone). Cymbals (and the 909's open hat) fall in two stages: a quick drop,
+ *            then the long tail DECAY sets.
  *   PARAM1   Metal macro, PARAM2 Character macro; noon is the authentic sound
  *   trigger note  transposes + (note - 36) semitones
  */
@@ -17,10 +19,8 @@
 #define NOTE_REF        36
 #define LEVEL           8000.0f
 #define MAGIC           0x5a56524cu /* 'ZVRL' */
-#define T60_LO          0.015f
-#define T60_OCT         7.381f      /* log2(2.5 s / 15 ms) */
-
 enum { E808 = POS1, E909 = POS2, ECR78 = POS3 };
+enum { CLOSED = POS1, OPEN = POS2, CYMBAL = POS3 };
 enum { IDLE, ATTACK, DECAY };
 
 /* a brighter retuned set for the 909 model */
@@ -41,13 +41,14 @@ typedef struct {
     /* ---- ours ---- */
     float ph[6], inc[6];                /* oscillators */
     float env, att, dec, lin;           /* envelope: attack coef, exp multiplier, 909 linear step */
+    float knee, dec1;                   /* two-stage fall: dec1 (or lin) above knee, dec below */
     float amp;                          /* velocity scale (with the CR-78's scatter) */
     float tick, tick_dec, click, drive; /* 808 Character: click transient, VCA drive */
     float lo_gain, ring, nz, pre;       /* 808 low band; 909 ring-mod, noise, pre-crush gain */
     float levels, crush_inc, crush_ph, held;    /* 909 quantizer and sample-rate reducer */
     float beat, smooth, sgain, ns, scatter;     /* CR-78 beat level, noise smoothing and its gain, scatter */
     int32_t pend;                       /* CR-78 scatter: samples before the hit starts */
-    int32_t stage, engine;
+    int32_t stage, engine, md;
     uint32_t rng;
     svf_t bp1, bp2, hp;
 } zv_t;
@@ -77,10 +78,18 @@ static void update(cVoice *v)
     /* TUNE and the trigger note move the whole cluster: pitch and brightness together */
     float tr = exp2f_(2.0f * knob(z, 0) - 1.0f + (float)(note - NOTE_REF) * (1.0f / 12.0f));
     float m = knob(z, 2), c = knob(z, 3);
-    float t60 = decay_t60(knob(z, 1), T60_LO, T60_OCT);
     z->engine = z->algo == E808 ? E808 : (z->algo == ECR78 ? ECR78 : E909);
+    z->md = z->mode == CLOSED ? CLOSED : (z->mode == CYMBAL ? CYMBAL : OPEN);
+    float d = knob(z, 1);
+    float t60 = z->md == CLOSED ? decay_t60(d, 0.015f, 4.322f) :        /* 15-300 ms */
+                z->md == OPEN ? decay_t60(d, 0.12f, 4.381f) :           /* 120 ms-2.5 s */
+                decay_t60(d, 0.6f, 3.737f);                             /* 0.6-8 s */
+    int two = z->md == CYMBAL || (z->engine == E909 && z->md == OPEN);
+    z->knee = two ? 0.35f : 0.0f;
     z->dec = decay_mul(t60);
-    z->lin = t60 > 0.0f ? 1.0f / (t60 * SR) : 0.0f;
+    z->dec1 = two ? decay_mul(0.12f * t60) : z->dec;                    /* the quick first drop */
+    z->lin = t60 > 0.0f ? (1.0f - z->knee) / ((two ? 0.25f : 1.0f) * t60 * SR) : 0.0f;
+    float cym = z->md == CYMBAL ? 1.0f : 0.0f;
     float ta = 0.0003f;
 
     if (z->engine == E808) {
@@ -90,8 +99,8 @@ static void update(cVoice *v)
             z->inc[i] = clampf(400.0f * exp2f_(spread * L808[i]) * tr, 20.0f, 9000.0f) / SR;
         svf_set(&z->bp1, 3440.0f * sh * tr, 1.5f);
         svf_set(&z->bp2, 7100.0f * sh * tr, 2.0f);
-        svf_set(&z->hp, clampf(lerp3(2500.0f, 5500.0f, 9000.0f, m) * tr, 20.0f, 12000.0f), 0.7f);
-        z->lo_gain = 0.25f;
+        svf_set(&z->hp, clampf(lerp3(2500.0f, 5500.0f, 9000.0f, m) * tr * (1.0f - 0.5f * cym), 20.0f, 12000.0f), 0.7f);
+        z->lo_gain = 0.25f + 0.75f * cym;                   /* the cymbal's low band */
         ta = 0.001f * lerp3(3.0f, 0.3f, 0.05f, c);           /* soft .. sharp attack */
         float hard = clampf(2.0f * c - 1.0f, 0.0f, 1.0f);
         z->click = 1.5f * hard;                              /* the exponential "tick" */
@@ -100,9 +109,10 @@ static void update(cVoice *v)
     } else if (z->engine == E909) {
         for (int i = 0; i < 6; i++)
             z->inc[i] = clampf(F909[i] * tr, 20.0f, 9000.0f) / SR;
-        z->ring = lerp3(0.15f, 0.6f, 1.0f, m);
+        z->ring = clampf(lerp3(0.15f, 0.6f, 1.0f, m) + 0.2f * cym, 0.0f, 1.0f);
         z->nz = lerp3(0.7f, 0.3f, 0.1f, m);
-        svf_set(&z->bp1, 9000.0f * exp2f_(lerp3(-0.3f, 0.0f, 0.3f, m)) * tr, lerp3(0.8f, 1.5f, 4.0f, m));
+        svf_set(&z->bp1, 9000.0f * exp2f_(lerp3(-0.3f, 0.0f, 0.3f, m) + 0.25f * cym) * tr,
+                lerp3(0.8f, 1.5f, 4.0f, m) * (1.0f - 0.4f * cym));             /* ride: brighter, wider */
         svf_set(&z->hp, 6000.0f * tr, 0.7f);
         z->levels = exp2f_(lerp3(12.0f, 6.0f, 4.0f, c) - 1.0f);
         z->crush_inc = lerp3(32000.0f, 31250.0f, 11025.0f, c) / SR;
@@ -110,11 +120,12 @@ static void update(cVoice *v)
     } else {
         z->inc[0] = clampf(FBEAT[0] * tr, 20.0f, 9000.0f) / SR;
         z->inc[1] = clampf(FBEAT[1] * tr, 20.0f, 9000.0f) / SR;
-        z->beat = 0.5f * clampf(2.0f * m - 1.0f, 0.0f, 1.0f);
-        svf_set(&z->bp1, lerp3(4000.0f, 8000.0f, 11000.0f, m) * tr, lerp3(0.7f, 2.5f, 6.0f, m));
+        z->beat = 0.5f * clampf(2.0f * m - 1.0f, 0.0f, 1.0f) + 0.15f * cym;
+        svf_set(&z->bp1, lerp3(4000.0f, 8000.0f, 11000.0f, m) * tr,
+                lerp3(0.7f, 2.5f, 6.0f, m) * (1.0f - 0.6f * cym));             /* cymbal: wider noise */
         svf_set(&z->hp, 4000.0f * tr, 0.7f);
         z->smooth = lerp3(0.25f, 1.0f, 1.0f, c);            /* left: smoothed noise */
-        z->sgain = lerp3(2.4f, 1.0f, 1.0f, c);             /* its level back (measured) */
+        z->sgain = lerp3(2.4f, 1.0f, 1.0f, c) * (1.0f - 0.3f * cym);   /* its level back (measured) */
         z->scatter = clampf(2.0f * c - 1.0f, 0.0f, 1.0f);
     }
     z->att = 1.0f - exp2f_(-2.5849625f / (ta * SR));        /* reach 1 of 1.2 in ta */
@@ -207,10 +218,13 @@ static int16_t render(cVoice *v)
             z->env = 1.0f;
             z->stage = DECAY;
         }
-    } else if (z->engine == E909) {
-        z->env -= z->lin;                                   /* the 909's near-linear fall */
+    } else if (z->env > z->knee) {
+        if (z->engine == E909)
+            z->env -= z->lin;                               /* the 909's near-linear fall */
+        else
+            z->env *= z->dec1;
     } else {
-        z->env *= z->dec;
+        z->env *= z->dec;                                   /* the tail */
     }
     if (z->stage == DECAY && z->env < 1e-5f) {
         z->env = 0.0f;

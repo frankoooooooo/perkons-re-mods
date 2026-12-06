@@ -36,7 +36,12 @@ SR = 48000
 POS1, POS2, POS3 = 1, 0, 2           # switch values for panel positions 1, 2, 3
 CONGA, MEMBRANE, TABLA = POS1, POS2, POS3
 ENGINES = (CONGA, MEMBRANE, TABLA)
-BASE = {CONGA: 250.0, MEMBRANE: 180.0, TABLA: 290.0}
+LOW, MID, HIGH = POS1, POS2, POS3
+MODES = (LOW, MID, HIGH)
+BASE = {CONGA: 250.0, MEMBRANE: 180.0, TABLA: 290.0}                  # MID: the original sounds
+BASE_OF = {(CONGA, LOW): 165.0, (CONGA, MID): 250.0, (CONGA, HIGH): 370.0,
+           (MEMBRANE, LOW): 120.0, (MEMBRANE, MID): 180.0, (MEMBRANE, HIGH): 180.0,
+           (TABLA, LOW): 110.0, (TABLA, MID): 290.0, (TABLA, HIGH): 290.0}     # tabla HIGH: both
 NEUTRAL_HAND = {CONGA: 0, MEMBRANE: 2048, TABLA: 0}     # no damping, no glide
 DRONE = 4095
 
@@ -106,14 +111,14 @@ class TestPlauksta(unittest.TestCase):
         e.audio(960)
         return e
 
-    def play(self, e, params, algo=CONGA, note=36, vel=127, n=4800, out=0, trig=True, mute=0):
+    def play(self, e, params, algo=CONGA, mode=MID, note=36, vel=127, n=4800, out=0, trig=True, mute=0):
         voices = [{'params': [2048] * 4} for _ in range(4)]
-        voices[out] = {'params': list(params), 'algo': algo, 'mode': POS2, 'mute': mute}
+        voices[out] = {'params': list(params), 'algo': algo, 'mode': mode, 'mute': mute}
         e.send_voice_state(voices)
         e.pump()
         if trig:
             am = [(0, 0)] * 4
-            am[out] = (algo, POS2)
+            am[out] = (algo, mode)
             e.send_triggers([o == out for o in range(4)], am, vel, note)
         return e.audio(n)[out]
 
@@ -153,23 +158,23 @@ class TestPlauksta(unittest.TestCase):
             self.assertGreater(max(map(abs, x[o])), 1000, f'output {o} plays')
 
     # -- sound ------------------------------------------------------------------------------
-    def test_every_engine_sounds_and_differs(self):
-        out = {a: self.play(self.machine(), [2048] * 4, algo=a) for a in ENGINES}
-        for a, x in out.items():
-            with self.subTest(engine=a):
+    def test_every_engine_and_mode_sounds_and_differs(self):
+        out = {(a, m): self.play(self.machine(), [2048] * 4, algo=a, mode=m) for a in ENGINES for m in MODES}
+        for k, x in out.items():
+            with self.subTest(engine_mode=k):
                 self.assertGreater(max(map(abs, x)), 3000)
                 self.assertLess(max(map(abs, x)), 16000)
-        self.assertNotEqual(out[CONGA], out[MEMBRANE])
-        self.assertNotEqual(out[MEMBRANE], out[TABLA])
+        self.assertEqual(len({tuple(x) for x in out.values()}), 9, 'nine different sounds')
 
     def test_knob_corners_stay_bounded(self):
         for a in ENGINES:
-            e = self.machine()
-            for params in itertools.product((0, 2048, 4095), repeat=4):
-                with self.subTest(engine=a, params=params):
-                    x = self.play(e, params, algo=a, n=1440)
-                    self.assertLess(max(map(abs, x)), 32000)
-                    self.assertGreater(max(map(abs, x)), 300)
+            for m in MODES:
+                e = self.machine()
+                for params in itertools.product((0, 2048, 4095), repeat=4):
+                    with self.subTest(engine=a, mode=m, params=params):
+                        x = self.play(e, params, algo=a, mode=m, n=1440)
+                        self.assertLess(max(map(abs, x)), 32000)
+                        self.assertGreater(max(map(abs, x)), 300)
 
     def test_strike_brightens(self):
         for a in ENGINES:
@@ -194,7 +199,36 @@ class TestPlauksta(unittest.TestCase):
         self.assertGreater(power(x[:1920], BASE[MEMBRANE] * 2 ** (1 / 12)), power(x[:1920], BASE[MEMBRANE]) * 0.5)
         self.assertTrue(is_fundamental(x[14400:], BASE[MEMBRANE]), 'settles on the fundamental')
 
+    def test_tabla_both_swoops_only_the_bayan(self):
+        x = self.play(self.machine(), [2048, DRONE, 0, 4095], algo=TABLA, mode=HIGH, n=48000)[24000:]
+        self.assertTrue(is_fundamental(x, 110 * 2 ** (7 / 12)), 'the bayan rose +7 semitones')
+        self.assertTrue(is_fundamental(x, 290), 'the dayan stayed put')
+
+    def test_conga_modes_body(self):
+        """Tumba rings longest, quinto shortest."""
+        t = {m: t60(self.play(self.machine(), [2048, 2600, 0, 0], mode=m, n=48000)) for m in MODES}
+        self.assertGreater(t[LOW], 1.2 * t[MID])
+        self.assertLess(t[HIGH], 0.8 * t[MID])
+
+    def test_membrane_modes(self):
+        """Bass: darker than tone; slap: brighter, and its fundamental dies sooner."""
+        x = {m: self.play(self.machine(), [2048, 2600, 2048, 2048], algo=MEMBRANE, mode=m, n=24000) for m in MODES}
+        b = {m: brightness(x[m][:2400]) for m in MODES}
+        self.assertLess(b[LOW], b[MID])
+        self.assertGreater(b[HIGH], b[MID])
+        fund_left = lambda m: power(x[m][14400:], BASE_OF[(MEMBRANE, m)]) / power(x[m][:4800], BASE_OF[(MEMBRANE, m)])  # noqa: E731
+        self.assertLess(fund_left(HIGH), 0.5 * fund_left(MID))
+
     # -- pitch ------------------------------------------------------------------------------
+    def test_every_mode_sits_at_its_pitch(self):
+        for a in ENGINES:
+            for m in MODES:
+                with self.subTest(engine=a, mode=m):
+                    x = self.play(self.machine(), self.neutral(a, decay=DRONE), algo=a, mode=m, n=33600)[9600:]
+                    self.assertTrue(is_fundamental(x, BASE_OF[(a, m)]))
+                    if (a, m) == (TABLA, HIGH):
+                        self.assertTrue(is_fundamental(x, 110), 'both: the bayan sounds too')
+
     def test_tune_moves_the_fundamental(self):
         for a in ENGINES:
             for tune, ratio in ((0, 0.5), (2048, 1.0), (4095, 2.0)):
@@ -219,12 +253,13 @@ class TestPlauksta(unittest.TestCase):
 
     def test_drone_holds(self):
         for a in ENGINES:
-            with self.subTest(engine=a):
-                x = self.play(self.machine(), self.neutral(a, decay=DRONE), algo=a, n=48000)
-                e_ = env(x)
-                self.assertGreater(min(e_[20:]), 0.3 * max(e_), 'maximum DECAY holds')
-                rms = lambda s: (sum(v * v for v in s) / len(s)) ** .5    # noqa: E731
-                self.assertGreater(rms(x[-9600:]), 0.7 * rms(x[19200:28800]), 'and doesn\'t fade')
+            for m in MODES:
+                with self.subTest(engine=a, mode=m):
+                    x = self.play(self.machine(), self.neutral(a, decay=DRONE), algo=a, mode=m, n=48000)
+                    e_ = env(x)
+                    self.assertGreater(min(e_[20:]), 0.3 * max(e_[20:]), 'maximum DECAY holds')
+                    rms = lambda s: (sum(v * v for v in s) / len(s)) ** .5    # noqa: E731
+                    self.assertGreater(rms(x[-9600:]), 0.7 * rms(x[19200:28800]), 'and doesn\'t fade')
 
     def test_drone_retriggers_stay_bounded(self):
         """Hits on a droning drum don't pile up: the ringing head is choked first."""
@@ -237,9 +272,10 @@ class TestPlauksta(unittest.TestCase):
 
     def test_silent_after_short_decay(self):
         for a in ENGINES:
-            with self.subTest(engine=a):
-                x = self.play(self.machine(), [2048, 0, 2048, 2048], algo=a, n=24000)
-                self.assertEqual(max(map(abs, x[-4800:])), 0)
+            for m in MODES:
+                with self.subTest(engine=a, mode=m):
+                    x = self.play(self.machine(), [2048, 0, 2048, 2048], algo=a, mode=m, n=24000)
+                    self.assertEqual(max(map(abs, x[-4800:])), 0)
 
     def test_retrigger_does_not_click(self):
         for a in ENGINES:
@@ -273,19 +309,19 @@ class TestPlauksta(unittest.TestCase):
     def test_cpu(self):
         heaviest = {CONGA: [4095, DRONE, 4095, 0], MEMBRANE: [4095, DRONE, 4095, 0],    # gliding: coefs follow
                     TABLA: [4095, DRONE, 4095, 4095]}
-        for a, params in heaviest.items():
-            with self.subTest(engine=a):
+        for (a, params), m in itertools.product(heaviest.items(), MODES):
+            with self.subTest(engine=a, mode=m):
                 e = self.machine()
-                self.play(e, params, algo=a, n=48)                  # mid-strike and mid-glide
+                self.play(e, params, algo=a, mode=m, n=48)          # mid-strike and mid-glide
                 base = verify.boot(self.img, self.sym)
-                self.play(base, params, algo=a, n=48)
+                self.play(base, params, algo=a, mode=m, n=48)
                 counts = []
-                for m in (e, base):
-                    m.count_insns(True)
-                    m.insn_count = 0
-                    m.audio(960)
-                    counts.append(m.insn_count / 960)
-                    m.count_insns(False)
+                for sysm in (e, base):
+                    sysm.count_insns(True)
+                    sysm.insn_count = 0
+                    sysm.audio(960)
+                    counts.append(sysm.insn_count / 960)
+                    sysm.count_insns(False)
                 extra = counts[0] - counts[1]
-                print(f'\nPlauksta engine {a}: ~{extra:.0f} instructions per sample more than stock output 1')
+                print(f'\nPlauksta engine {a} mode {m}: ~{extra:.0f} instructions per sample more than stock output 1')
                 self.assertLess(extra, 800)

@@ -5,8 +5,8 @@
  *   ALGO     808 conga (decaying sine, pitch drop, noise click) / membrane (8 modes at
  *            circular-membrane ratios) / tabla (loaded head: near-harmonic modes)
  *                                                          positions 1 / 2 / 3
- *   MODE     not used yet (planned, see README); each engine plays its middle mode:
- *            mid conga / tone / dayan
+ *   MODE     conga: low / mid / high; membrane: bass / tone / slap; tabla: bayan / dayan /
+ *            both (3 bayan + 5 dayan modes; Hand's swoop moves the bayan)  positions 1 / 2 / 3
  *   TUNE     pitch, +-1 octave; the click / strike noise follows it (higher = brighter)
  *   DECAY    30 ms .. 3 s, log; fully right holds (drone)
  *   PARAM1   Strike macro (where and how hard), PARAM2 Hand macro (damping, tension, bend)
@@ -26,9 +26,15 @@
 #define CHOKE           96          /* samples a ringing drum is damped before a new hit */
 
 enum { CONGA = POS1, MEMBRANE = POS2, TABLA = POS3 };
+enum { LOW = POS1, MID = POS2, HIGH = POS3 };           /* MODE; MID is each engine's original sound */
 enum { IDLE, ATTACK, DECAY };
 
-static const float BASE_HZ[3] = {180.0f, 250.0f, 290.0f};  /* indexed by switch value 0, 1, 2 */
+/* base pitch (Hz) by engine, then MODE, both indexed by switch value (0 = MID, 1 = LOW, 2 = HIGH) */
+static const float BASE_HZ[3][3] = {
+    {180.0f, 120.0f, 180.0f},   /* membrane: tone, bass, slap */
+    {250.0f, 165.0f, 370.0f},   /* conga: mid, low (tumba), high (quinto) */
+    {290.0f, 110.0f, 290.0f},   /* tabla: dayan, bayan, both (dayan's pitch; the bayan is below) */
+};
 /* ideal circular membrane, (0,1) (1,1) (2,1) (0,2) (3,1) (1,2) (4,1) (2,2) */
 static const float R_MEMB[NMODES] = {1.00f, 1.59f, 2.14f, 2.30f, 2.65f, 2.92f, 3.16f, 3.50f};
 static const float A_CENTRE[NMODES] = {1.0f, 0.45f, 0.25f, 0.2f, 0.12f, 0.08f, 0.06f, 0.04f};
@@ -39,6 +45,10 @@ static const float R_TABLA[NMODES] = {1.0f, 2.0f, 3.01f, 4.03f, 5.05f};
 static const float A_SOFT[NMODES] = {1.0f, 0.25f, 0.08f, 0.03f, 0.01f};
 static const float A_SHARP[NMODES] = {1.0f, 0.8f, 0.65f, 0.5f, 0.4f};
 static const float K_TABLA[NMODES] = {1.000f, 0.707f, 0.576f, 0.498f, 0.445f};    /* ratio^-0.5: the harmonics ring on */
+/* bayan: the bass drum, fewer and less harmonic partials */
+static const float R_BAYAN[3] = {1.0f, 1.52f, 2.3f};
+static const float A_BAYAN[3] = {1.0f, 0.35f, 0.15f};
+static const float K_BAYAN[3] = {1.000f, 0.746f, 0.558f};    /* ratio^-0.7 */
 
 typedef struct {
     const cVoice_vtbl *vtbl;            /* +0x00 */
@@ -56,13 +66,14 @@ typedef struct {
     float phase, env, att, dec, penv, pdec, drop, click, cenv, cdec;
     /* modal */
     float y1[NMODES], y2[NMODES], c[NMODES], r2[NMODES], g[NMODES], r[NMODES], a[NMODES];
-    const float *ratio;
+    float fr[NMODES], gm[NMODES];       /* each mode: frequency / hz, and whether it glides (0, 1) */
+    float dk[NMODES];                   /* each mode: decay scale */
     int32_t nmodes;
     float gstart, gend, genv, gdec;     /* pitch glide: from gstart to gend as genv falls 1 -> 0 */
     float xenv, xdec, xgain, imp;       /* strike: noise burst and impulse */
     float outg;                         /* output gain: a harder strike is louder, but not 2.5x */
     int32_t choke, coef_age, idle_age;
-    int32_t stage, engine;
+    int32_t stage, engine, md;
     uint32_t rng;
     svf_t nf;                           /* click / strike noise band-pass, follows TUNE */
 } pl_t;
@@ -86,7 +97,7 @@ static void modal_coefs(pl_t *z)
 {
     float gl = z->gend + (z->gstart - z->gend) * z->genv;
     for (int i = 0; i < z->nmodes; i++) {
-        float w = z->hz * gl * z->ratio[i] / SR;            /* cycles per sample */
+        float w = z->hz * z->fr[i] * (1.0f + (gl - 1.0f) * z->gm[i]) / SR;     /* cycles per sample */
         if (w > 0.45f) {                                    /* above Nyquist's reach: silent */
             z->c[i] = z->r2[i] = z->g[i] = 0.0f;
             continue;
@@ -110,14 +121,16 @@ static void update(cVoice *v)
     float s = knob(z, 2), h = knob(z, 3);
     float t60 = decay_t60(knob(z, 1), T60_LO, T60_OCT);
     z->engine = z->algo == CONGA ? CONGA : (z->algo == TABLA ? TABLA : MEMBRANE);
-    z->hz = BASE_HZ[z->engine] * tr;
+    z->md = z->mode == LOW ? LOW : (z->mode == HIGH ? HIGH : MID);
+    z->hz = BASE_HZ[z->engine][z->md] * tr;
 
-    if (z->engine == CONGA) {
-        float body = t60 > 0.0f ? t60 * exp2f_(-3.6f * h) : 0.0f;     /* palm mute (drone wins) */
+    if (z->engine == CONGA) {           /* tumba: longer body, deeper drop; quinto: shorter, more click */
+        float bk = z->md == LOW ? 1.5f : (z->md == HIGH ? 0.6f : 1.0f);
+        float body = t60 > 0.0f ? bk * t60 * exp2f_(-3.6f * h) : 0.0f;    /* palm mute (drone wins) */
         z->dec = decay_mul(body);
-        z->drop = 0.05f + 0.55f * s * s;                    /* pitch drop at the start */
+        z->drop = (0.05f + 0.55f * s * s) * (z->md == LOW ? 1.4f : 1.0f);  /* pitch drop at the start */
         z->pdec = decay_mul(0.03f);
-        z->click = 0.8f * s * s;                            /* none at the left */
+        z->click = 0.8f * s * s + (z->md == HIGH ? 0.25f : 0.0f);          /* none at the left (mid, low) */
         z->cdec = decay_mul(0.008f);
         z->att = 1.0f - exp2f_(-2.5849625f / ((0.002f - 0.0018f * s) * SR));
         svf_set(&z->nf, 2500.0f * tr, 1.2f);
@@ -125,38 +138,59 @@ static void update(cVoice *v)
     }
 
     float damp;                                             /* Hand: damping */
-    const float *k;                                         /* upper modes decay faster */
-    if (z->engine == MEMBRANE) {
-        z->ratio = R_MEMB;
+    if (z->engine == MEMBRANE) {        /* bass: fundamental up; slap: upper modes and noise up, short fundamental */
+        float fg = z->md == LOW ? 1.6f : (z->md == HIGH ? 0.4f : 1.0f);
+        float ug = z->md == LOW ? 0.5f : (z->md == HIGH ? 1.3f : 1.0f);
         z->nmodes = NMODES;
-        for (int i = 0; i < NMODES; i++)
-            z->a[i] = A_CENTRE[i] + (A_EDGE[i] - A_CENTRE[i]) * s;    /* centre .. edge */
-        z->xgain = 0.05f + 0.55f * s;
-        z->xdec = decay_mul(0.003f - 0.0022f * s);
+        for (int i = 0; i < NMODES; i++) {
+            z->a[i] = (A_CENTRE[i] + (A_EDGE[i] - A_CENTRE[i]) * s) * (i ? ug : fg);   /* centre .. edge */
+            z->fr[i] = R_MEMB[i];
+            z->gm[i] = 1.0f;
+            z->dk[i] = K_MEMB[i];
+        }
+        if (z->md == HIGH)
+            z->dk[0] = 0.25f;
+        z->xgain = (0.05f + 0.55f * s) * (z->md == LOW ? 0.5f : 1.0f) + (z->md == HIGH ? 0.3f : 0.0f);
+        z->xdec = decay_mul((0.003f - 0.0022f * s) * (z->md == HIGH ? 0.6f : 1.0f));
         float loose = clampf(1.0f - 2.0f * h, 0.0f, 1.0f);              /* falls ~1 semitone */
         z->gstart = exp2f_(loose * (1.0f / 12.0f));
         z->gend = 1.0f;
         z->gdec = decay_mul(0.25f);
         damp = clampf(2.0f * h - 1.0f, 0.0f, 1.0f);
-        k = K_MEMB;
-        z->outg = 0.45f / (1.0f + 0.8f * s);
+        z->outg = 0.45f / (1.0f + 0.8f * s) * (z->md == LOW ? 1.3f : 1.0f);
     } else {
-        z->ratio = R_TABLA;
-        z->nmodes = 5;
-        for (int i = 0; i < 5; i++)
-            z->a[i] = A_SOFT[i] + (A_SHARP[i] - A_SOFT[i]) * s;
+        int n = 0;
+        if (z->md != MID) {                                 /* the bayan (bayan, both) */
+            float rel = z->md == HIGH ? 110.0f / 290.0f : 1.0f;
+            for (int i = 0; i < 3; i++, n++) {
+                z->a[n] = A_BAYAN[i] * (0.6f + 0.4f * s) * (z->md == HIGH ? 1.0f : 1.6f);
+                z->fr[n] = R_BAYAN[i] * rel;
+                z->gm[n] = 1.0f;
+                z->dk[n] = K_BAYAN[i];
+            }
+        }
+        if (z->md != LOW) {                                 /* the dayan (dayan, both) */
+            for (int i = 0; i < 5; i++, n++) {
+                z->a[n] = (A_SOFT[i] + (A_SHARP[i] - A_SOFT[i]) * s) * (z->md == HIGH ? 0.7f : 1.0f);
+                z->fr[n] = R_TABLA[i];
+                z->gm[n] = z->md == HIGH ? 0.0f : 1.0f;     /* in "both" only the bayan swoops */
+                z->dk[n] = K_TABLA[i];
+            }
+        }
+        z->nmodes = n;
+        for (; n < NMODES; n++)                             /* modes MODE just dropped: silent if it returns */
+            z->y1[n] = z->y2[n] = 0.0f;
         z->xgain = 0.03f + 0.5f * s;
         z->xdec = decay_mul(0.002f - 0.0014f * s);
         z->gstart = 1.0f;                                   /* the talking-drum swoop: up to +7 semitones */
         z->gend = exp2f_(h * (7.0f / 12.0f));
         z->gdec = decay_mul(0.4f);
         damp = h;
-        k = K_TABLA;
         z->outg = 0.75f / (1.0f + 0.5f * s);
     }
     float body = t60 * exp2f_(-4.0f * damp);
     for (int i = 0; i < z->nmodes; i++)
-        z->r[i] = decay_mul(body * k[i]);                   /* body 0 (drone): every mode holds */
+        z->r[i] = decay_mul(body * z->dk[i]);               /* body 0 (drone): every mode holds */
     svf_set(&z->nf, z->hz * 8.0f, 0.9f);
     modal_coefs(z);
 }
@@ -186,7 +220,6 @@ static void init(cVoice *v)
     z->stage = IDLE;
     z->amp = 1.0f;
     z->rng = 0x2545f491u;
-    z->ratio = R_MEMB;
     update(v);
 }
 

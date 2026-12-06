@@ -5,8 +5,9 @@ callback) to WAV files for listening.
   cd <perkons-re> && .venv/bin/python <this mod>/tools/render_demo.py [out_dir]
 
 Writes <out_dir>/NN_name.wav (default <perkons-re>/out/zvargulis): for each engine a
-one-bar 16th groove (closed hats with an open one on the offbeat, by DECAY per step) at
-noon, at each end of Metal and Character, at each end of TUNE, and a drone.
+16th groove (closed hats, an open one on each offbeat that the next closed one chokes:
+MODE per step) at noon, at each end of Metal and Character and of TUNE; a ride on the
+cymbal mode; and a drone in each mode.
 """
 import os
 import sys
@@ -30,26 +31,28 @@ from perkons.voicemap import remap  # noqa: E402
 
 ENGINES = (('808', 1), ('909', 0), ('cr78', 2))
 STEP = 6000                                  # frames per 16th at 120 BPM
-CLOSED, OPEN = 900, 3000                     # DECAY per step
-GROOVE = [CLOSED, CLOSED, OPEN, CLOSED] * 4
-ACCENT = [127, 70, 110, 70] * 4
+CLOSED, OPEN, CYMBAL = 1, 0, 2               # MODE switch values
+GROOVE = [(2048, CLOSED, 127), (2048, CLOSED, 70), (2048, OPEN, 110), (2048, CLOSED, 70)] * 4
+RIDE = [(1400, CYMBAL, 127), (1400, CYMBAL, 0), (1400, CYMBAL, 80), (1400, CYMBAL, 0)] * 4   # 0: rest
 # (name, TUNE, PARAM1 Metal, PARAM2 Character)
 SETTINGS = [('noon', 2048, 2048, 2048), ('metal_dark', 2048, 0, 2048), ('metal_glassy', 2048, 4095, 2048),
             ('character_soft', 2048, 2048, 0), ('character_hard', 2048, 2048, 4095),
             ('tune_down', 0, 2048, 2048), ('tune_up', 4095, 2048, 2048)]
 
 
-def render(img, sym, cave, algo, tune, p1, p2, decays, vels, step=STEP):
+def render(img, sym, cave, algo, tune, p1, p2, steps, step=STEP):
+    """steps: [(DECAY, MODE, velocity)], velocity 0 = rest."""
     e = verify.boot(img, sym)
     remap(e, [4, 1, 2, 3], cave)
     e.audio(960)
     out = []
-    for d, v in zip(decays, vels):
+    for d, mode, v in steps:
         voices = [{'params': [2048] * 4} for _ in range(4)]
-        voices[0] = {'params': [tune, d, p1, p2], 'algo': algo, 'mode': 1}
+        voices[0] = {'params': [tune, d, p1, p2], 'algo': algo, 'mode': mode}
         e.send_voice_state(voices)
         e.pump()
-        e.send_triggers([True, False, False, False], [(algo, 1), (0, 0), (0, 0), (0, 0)], v, 36)
+        if v:
+            e.send_triggers([True, False, False, False], [(algo, mode), (0, 0), (0, 0), (0, 0)], v, 36)
         out += e.audio(step)[0]
     return out
 
@@ -64,15 +67,21 @@ def main():
     for ename, algo in ENGINES:
         for sname, tune, p1, p2 in SETTINGS:
             i += 1
-            x = render(img, sym, cave, algo, tune, p1, p2, GROOVE * 2, ACCENT * 2)
+            x = render(img, sym, cave, algo, tune, p1, p2, GROOVE * 2)
             path = os.path.join(out_dir, f'{i:02d}_{ename}_{sname}.wav')
             write_wav(path, x)
             print(f'{path}  peak {max(map(abs, x))}')
-        i += 1                                   # DECAY fully right: one hit, held for 3 s
-        x = render(img, sym, cave, algo, 2048, 2048, 2048, [4095], [127], step=3 * 48000)
-        path = os.path.join(out_dir, f'{i:02d}_{ename}_drone.wav')
+        i += 1
+        x = render(img, sym, cave, algo, 2048, 2048, 2048, RIDE * 2)
+        path = os.path.join(out_dir, f'{i:02d}_{ename}_cymbal_ride.wav')
         write_wav(path, x)
         print(f'{path}  peak {max(map(abs, x))}')
+        for mname, mode in (('closed', CLOSED), ('open', OPEN), ('cymbal', CYMBAL)):
+            i += 1                               # DECAY fully right: one hit, held for 2 s
+            x = render(img, sym, cave, algo, 2048, 2048, 2048, [(4095, mode, 127)], step=2 * 48000)
+            path = os.path.join(out_dir, f'{i:02d}_{ename}_drone_{mname}.wav')
+            write_wav(path, x)
+            print(f'{path}  peak {max(map(abs, x))}')
 
 
 if __name__ == '__main__':
