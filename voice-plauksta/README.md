@@ -27,8 +27,10 @@ send and LEVEL stay with the voice.
 | trigger note | transposes, note − 36 semitones |
 
 Retriggering a ringing membrane or tabla damps it over 2 ms before the new strike, so hits
-never pile up, even on a drone. The conga restarts from its current level. Velocity sets the
-level only.
+never pile up, even on a drone. The conga restarts from its current level, gliding to the new
+velocity over ~1 ms. Velocity sets the level only. Flipping ALGO while a drum rings keeps it
+ringing (the knobs still act on it); the next hit fades it out over 2 ms, then plays on the new
+engine.
 
 | PARAM1 Strike | left | right |
 |---|---|---|
@@ -58,7 +60,8 @@ Strike and Hand work on top of every mode.
 bounded; Strike brightens and Hand damps every engine; the tabla swoops, the loose membrane
 falls; TUNE and trigger notes put the fundamental where specified; T60 lands in range; drone
 holds and retriggers don't pile up; short decay ends in silence; retrigger doesn't click;
-velocity is linear; mute fades; tumba rings longer and quinto shorter, bass is darker and slap
+velocity is linear, and a softer retrigger glides; an ALGO flip neither cuts a ringing drum nor
+brings an old one back; a bad slot is a patch error; mute fades; tumba rings longer and quinto shorter, bass is darker and slap
 brighter, "both" swoops only the bayan; CPU under 800 instructions/sample (measured ~160 for the
 membrane, less for the others); a build with Zibens (5), Zvārgulis (6) and Plauksta (7)
 together. `tools/render_demo.py` writes demo WAVs.

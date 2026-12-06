@@ -250,6 +250,26 @@ class TestZvargulis(unittest.TestCase):
                 # the retrigger is no steeper than a fresh hit's own attack
                 self.assertLess(jump(first[-1:] + again[:160]), 1.3 * jump(first[:160]))
 
+    def test_softer_retrigger_does_not_click(self):
+        """A softer hit on a ringing hat glides to its level instead of jumping."""
+        for a in ENGINES:
+            with self.subTest(engine=a):
+                e = self.machine()
+                self.play(e, [2048, 3800, 2048, 2048], algo=a, n=64, trig=False)
+                am = [(a, OPEN)] + [(0, 0)] * 3
+                e.send_triggers([1, 0, 0, 0], am, 127, 36)
+                first = stream(e, 2304)
+                e.send_triggers([1, 0, 0, 0], am, 20, 36)
+                again = stream(e, 96)
+                # just after the soft hit lands (within the first block) the level is still near the
+                # old one: it glides down over ~1 ms rather than dropping to 20/127 at once
+                lvl = lambda s: (sum(v * v for v in s) / len(s)) ** .5    # noqa: E731
+                self.assertGreater(lvl(again[32:56]), 0.5 * lvl(first[-96:]))
+
+    def test_bad_slot_is_a_patch_error(self):
+        with self.assertRaises(PatchError):
+            build_patched(self.stock, ['voice_map', 'voice_zvargulis:x'], self.tmp + '/d')
+
     def test_velocity_is_linear(self):
         for a in ENGINES:
             with self.subTest(engine=a):

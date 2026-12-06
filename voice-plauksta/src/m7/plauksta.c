@@ -23,7 +23,8 @@
 #define T60_OCT         6.644f      /* log2(3 s / 30 ms) */
 #define NMODES          8
 #define COEF_EVERY      16
-#define CHOKE           96          /* samples a ringing drum is damped before a new hit */
+#define CHOKE           96          /* samples a ringing drum is damped (or faded, on an ALGO change) before a new hit */
+#define AMP_GLIDE       0.02f       /* velocity change on a ringing conga: ~1 ms */
 
 enum { CONGA = POS1, MEMBRANE = POS2, TABLA = POS3 };
 enum { LOW = POS1, MID = POS2, HIGH = POS3 };           /* MODE; MID is each engine's original sound */
@@ -61,7 +62,7 @@ typedef struct {
     int32_t gain;                       /* +0xbc mute fade */
     /* ---- ours ---- */
     float hz;                           /* fundamental (TUNE and note) */
-    float amp;                          /* velocity scale */
+    float amp, amp_s;                   /* velocity scale; the conga's, glided */
     /* conga */
     float phase, env, att, dec, penv, pdec, drop, click, cenv, cdec;
     /* modal */
@@ -73,7 +74,8 @@ typedef struct {
     float xenv, xdec, xgain, imp;       /* strike: noise burst and impulse */
     float outg;                         /* output gain: a harder strike is louder, but not 2.5x */
     int32_t choke, coef_age, idle_age;
-    int32_t stage, engine, md;
+    int32_t stage, engine, want, md;   /* want: ALGO; engine follows when silent or at a hit */
+    int32_t fade;                       /* samples left fading the old engine out before the hit */
     uint32_t rng;
     svf_t nf;                           /* click / strike noise band-pass, follows TUNE */
 } pl_t;
@@ -120,7 +122,9 @@ static void update(cVoice *v)
     float tr = exp2f_(2.0f * knob(z, 0) - 1.0f + (float)(note - NOTE_REF) * (1.0f / 12.0f));
     float s = knob(z, 2), h = knob(z, 3);
     float t60 = decay_t60(knob(z, 1), T60_LO, T60_OCT);
-    z->engine = z->algo == CONGA ? CONGA : (z->algo == TABLA ? TABLA : MEMBRANE);
+    z->want = z->algo == CONGA ? CONGA : (z->algo == TABLA ? TABLA : MEMBRANE);
+    if (z->stage == IDLE && !z->fade)                       /* a ringing drum keeps its engine until the next hit */
+        z->engine = z->want;
     z->md = z->mode == LOW ? LOW : (z->mode == HIGH ? HIGH : MID);
     z->hz = BASE_HZ[z->engine][z->md] * tr;
 
@@ -195,12 +199,20 @@ static void update(cVoice *v)
     modal_coefs(z);
 }
 
-static void trigger(cVoice *v)
+/* the hit: on the new engine if ALGO changed (the old one has faded out by now) */
+static void start(pl_t *z)
 {
-    pl_t *z = (pl_t *)v;
-    if (z->magic != MAGIC)
-        return;
-    z->amp = (float)z->velocity * (1.0f / 127.0f);
+    if (z->want != z->engine) {
+        z->engine = z->want;
+        z->stage = IDLE;
+        z->env = 0.0f;
+        update((cVoice *)z);
+    }
+    if (z->stage == IDLE) {                                 /* nothing left ringing from another engine */
+        for (int i = 0; i < NMODES; i++)
+            z->y1[i] = z->y2[i] = 0.0f;
+        z->amp_s = z->amp;
+    }
     if (z->engine == CONGA) {
         z->penv = 1.0f;                                     /* phase runs on: no click */
         z->cenv = 1.0f;
@@ -213,13 +225,29 @@ static void trigger(cVoice *v)
     z->coef_age = 0;
 }
 
+static void trigger(cVoice *v)
+{
+    pl_t *z = (pl_t *)v;
+    if (z->magic != MAGIC)
+        return;
+    z->amp = (float)z->velocity * (1.0f / 127.0f);
+    if (z->fade)                                            /* already fading: this hit plays after it */
+        return;
+    if (z->want != z->engine && z->stage != IDLE) {         /* ALGO changed while ringing: fade, then hit */
+        z->fade = CHOKE;
+        return;
+    }
+    start(z);
+}
+
 static void init(cVoice *v)
 {
     pl_t *z = (pl_t *)v;
     z->magic = MAGIC;
     z->stage = IDLE;
     z->amp = 1.0f;
-    z->rng = 0x2545f491u;
+    if (!z->rng)
+        z->rng = 0x2545f491u;
     update(v);
 }
 
@@ -297,9 +325,23 @@ static int16_t render(cVoice *v)
 {
     pl_t *z = (pl_t *)v;
     fw_tick_mute_fade(v);
-    if (z->magic != MAGIC || z->stage == IDLE)
+    if (z->magic != MAGIC)
         return 0;
-    float y = z->engine == CONGA ? z->amp * conga(z) : modal(z);
+    if (z->fade > 0 && (z->stage == IDLE || --z->fade == 0)) {
+        z->fade = 0;
+        start(z);
+    }
+    if (z->stage == IDLE)
+        return 0;
+    float y;
+    if (z->engine == CONGA) {
+        z->amp_s += (z->amp - z->amp_s) * AMP_GLIDE;
+        y = z->amp_s * conga(z);
+    } else {
+        y = modal(z);
+    }
+    if (z->fade > 0)
+        y *= (float)z->fade * (1.0f / CHOKE);
     float out = clampf(y * LEVEL, -32767.0f, 32767.0f);
     return (int16_t)(((int32_t)out * z->gain) >> 16);
 }
@@ -322,5 +364,6 @@ void pk_pl_build(uint8_t *obj, unsigned out)
     for (int k = 0; k < 4; k++)
         z->param[k] = &FW_PARAMS[out][k];
     z->note = NOTE_REF;
+    z->rng = 0x2545f491u + out * 0x6d2b79f5u;              /* each output its own noise */
     init((cVoice *)z);
 }

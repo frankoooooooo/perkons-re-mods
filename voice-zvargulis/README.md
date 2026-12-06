@@ -29,7 +29,7 @@ send and LEVEL stay with the voice.
 Retriggering a voice starts the new hit from the current level, so a closed hit after an
 open or cymbal one chokes it, as on a real hat. Flip MODE per step (or keep DECAY short) for
 closed / open patterns on one voice. Only the same voice is choked.
-Velocity sets the level only.
+Velocity sets the level only; a new velocity on a ringing hat glides in over ~1 ms.
 
 Noon on both macros is the authentic sound.
 
@@ -60,6 +60,6 @@ In the two-stage falls DECAY sets the tail's T60. The macros work the same in ev
 `tests/test_voice_zvargulis.py` (emulator): every engine and mode sounds; all knob corners stay
 bounded; macros change every engine; TUNE and trigger notes brighten as specified; T60 lands
 in range; drone holds; short decay ends in silence; open→closed chokes; retrigger doesn't
-click; velocity is linear; mute fades; every engine × mode has its own sound, DECAY range and
+click; velocity is linear, and a softer retrigger glides; a bad slot is a patch error; mute fades; every engine × mode has its own sound, DECAY range and
 drone, cymbals fall in two stages; CPU under 800 instructions/sample in every mode (measured
 ~340 for 808 and 909, ~110 for CR-78). `tools/render_demo.py` writes demo WAVs.

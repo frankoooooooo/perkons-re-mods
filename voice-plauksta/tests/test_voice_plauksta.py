@@ -291,6 +291,43 @@ class TestPlauksta(unittest.TestCase):
                 # the retrigger is no steeper than a fresh hit's own attack
                 self.assertLess(jump(first[-1:] + again[:160]), 1.3 * jump(first[:160]))
 
+    def test_softer_retrigger_does_not_click(self):
+        """A softer hit on a ringing conga glides to its level instead of jumping."""
+        e = self.machine()
+        self.play(e, [2048, DRONE, 0, 0], algo=CONGA, n=64, trig=False)
+        am = [(CONGA, MID)] + [(0, 0)] * 3
+        e.send_triggers([1, 0, 0, 0], am, 127, 36)
+        first = stream(e, 2304)
+        e.send_triggers([1, 0, 0, 0], am, 30, 36)
+        again = stream(e, 480)
+        jump = lambda s: max(abs(q - p) for p, q in zip(s, s[1:]))    # noqa: E731
+        self.assertLess(jump(first[-1:] + again[:160]), 1.3 * jump(first[-480:]))
+
+    def test_algo_change_leaves_no_ghost(self):
+        """A droning membrane left by an ALGO flip doesn't come back with the next hit."""
+        fresh = max(map(abs, self.play(self.machine(), self.neutral(MEMBRANE, decay=DRONE), algo=MEMBRANE,
+                                       vel=8, n=4800)))
+        e = self.machine()
+        self.play(e, self.neutral(MEMBRANE, decay=DRONE), algo=MEMBRANE, n=4800)
+        self.play(e, self.neutral(CONGA, decay=0), algo=CONGA, n=9600)      # rings out as a conga
+        back = max(map(abs, self.play(e, self.neutral(MEMBRANE, decay=DRONE), algo=MEMBRANE, vel=8, n=4800)))
+        self.assertLess(back, 1.5 * fresh)
+
+    def test_algo_change_while_ringing_fades(self):
+        """Flipping ALGO doesn't cut a ringing drum: it rings on, then fades into the next hit."""
+        e = self.machine()
+        self.play(e, self.neutral(CONGA, decay=DRONE), algo=CONGA, n=4800)
+        # DECAY stays at drone: the knobs still act on the ringing conga until the next hit
+        x = self.play(e, self.neutral(MEMBRANE, decay=DRONE), algo=MEMBRANE, n=4800, trig=False)
+        self.assertGreater(min(env(x)), 1000, 'the conga rings on after the flip')
+        y = self.play(e, self.neutral(MEMBRANE, decay=DRONE), algo=MEMBRANE, n=4800)
+        self.assertLess(max(map(abs, y[:96])), 1.1 * max(map(abs, x[-480:])), 'faded, not cut or stacked')
+        self.assertGreater(max(map(abs, y[96:])), 1000, 'then the membrane hit plays')
+
+    def test_bad_slot_is_a_patch_error(self):
+        with self.assertRaises(PatchError):
+            build_patched(self.stock, ['voice_map', 'voice_plauksta:x'], self.tmp + '/d')
+
     def test_velocity_is_linear(self):
         for a in ENGINES:
             with self.subTest(engine=a):

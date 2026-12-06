@@ -19,6 +19,7 @@
 #define NOTE_REF        36
 #define LEVEL           8000.0f
 #define MAGIC           0x5a56524cu /* 'ZVRL' */
+#define AMP_GLIDE       0.02f       /* velocity change on a ringing hat: ~1 ms */
 enum { E808 = POS1, E909 = POS2, ECR78 = POS3 };
 enum { CLOSED = POS1, OPEN = POS2, CYMBAL = POS3 };
 enum { IDLE, ATTACK, DECAY };
@@ -42,7 +43,7 @@ typedef struct {
     float ph[6], inc[6];                /* oscillators */
     float env, att, dec, lin;           /* envelope: attack coef, exp multiplier, 909 linear step */
     float knee, dec1;                   /* two-stage fall: dec1 (or lin) above knee, dec below */
-    float amp;                          /* velocity scale (with the CR-78's scatter) */
+    float amp, amp_s;                   /* velocity scale (with the CR-78's scatter); glided */
     float tick, tick_dec, click, drive; /* 808 Character: click transient, VCA drive */
     float lo_gain, ring, nz, pre;       /* 808 low band; 909 ring-mod, noise, pre-crush gain */
     float levels, crush_inc, crush_ph, held;    /* 909 quantizer and sample-rate reducer */
@@ -142,6 +143,8 @@ static void trigger(cVoice *v)
         z->pend = (int32_t)((noise(&z->rng) + 1.0f) * z->scatter * 96.0f);
         z->amp *= exp2f_(0.5f * z->scatter * noise(&z->rng));
     }
+    if (z->stage == IDLE)                                   /* silent: no glide needed */
+        z->amp_s = z->amp;
     z->tick = 1.0f;
     /* from the current level, oscillators running: no click; a short DECAY chokes the tail */
     z->stage = ATTACK;
@@ -153,7 +156,8 @@ static void init(cVoice *v)
     z->magic = MAGIC;
     z->stage = IDLE;
     z->amp = 1.0f;
-    z->rng = 0x9e3779b9u;
+    if (!z->rng)
+        z->rng = 0x9e3779b9u;
     for (int i = 0; i < 6; i++)
         z->ph[i] = (float)i * 0.1618f;                      /* spread, so the first hit isn't a spike */
     update(v);
@@ -236,7 +240,8 @@ static int16_t render(cVoice *v)
     y *= z->env;
     if (z->engine == E808)
         y = tanh_(z->drive * y) / tanh_(z->drive);          /* drive inside the VCA */
-    float out = clampf(y * z->amp * LEVEL, -32767.0f, 32767.0f);
+    z->amp_s += (z->amp - z->amp_s) * AMP_GLIDE;
+    float out = clampf(y * z->amp_s * LEVEL, -32767.0f, 32767.0f);
     return (int16_t)(((int32_t)out * z->gain) >> 16);
 }
 
@@ -258,5 +263,6 @@ void pk_zv_build(uint8_t *obj, unsigned out)
     for (int k = 0; k < 4; k++)
         z->param[k] = &FW_PARAMS[out][k];
     z->note = NOTE_REF;
+    z->rng = 0x9e3779b9u + out * 0x6d2b79f5u;              /* each output its own noise */
     init((cVoice *)z);
 }
