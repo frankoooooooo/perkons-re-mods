@@ -1,0 +1,293 @@
+/* Plauksta: hand drums (M7), a voice-map engine ("plauksta") built in an output's arena by
+ * pk_pl_build(). cVoice-compatible like Zibens: the firmware's fields sit at the stock
+ * offsets, the vtable has trigger, init, update, render.
+ *
+ *   ALGO     808 conga (decaying sine, pitch drop, noise click) / membrane (8 modes at
+ *            circular-membrane ratios) / tabla (loaded head: near-harmonic modes)
+ *                                                          positions 1 / 2 / 3
+ *   MODE     not used yet (planned, see README); each engine plays its middle mode:
+ *            mid conga / tone / dayan
+ *   TUNE     pitch, +-1 octave; the click / strike noise follows it (higher = brighter)
+ *   DECAY    30 ms .. 3 s, log; fully right holds (drone)
+ *   PARAM1   Strike macro (where and how hard), PARAM2 Hand macro (damping, tension, bend)
+ *   trigger note  transposes + (note - 36) semitones
+ */
+#include <stdint.h>
+#include "fw_m7.h"
+#include "dsp_kit.h"
+
+#define NOTE_REF        36
+#define LEVEL           8000.0f
+#define MAGIC           0x504c4b53u /* 'PLKS' */
+#define T60_LO          0.03f
+#define T60_OCT         6.644f      /* log2(3 s / 30 ms) */
+#define NMODES          8
+#define COEF_EVERY      16
+#define CHOKE           96          /* samples a ringing drum is damped before a new hit */
+
+enum { CONGA = POS1, MEMBRANE = POS2, TABLA = POS3 };
+enum { IDLE, ATTACK, DECAY };
+
+static const float BASE_HZ[3] = {180.0f, 250.0f, 290.0f};  /* indexed by switch value 0, 1, 2 */
+/* ideal circular membrane, (0,1) (1,1) (2,1) (0,2) (3,1) (1,2) (4,1) (2,2) */
+static const float R_MEMB[NMODES] = {1.00f, 1.59f, 2.14f, 2.30f, 2.65f, 2.92f, 3.16f, 3.50f};
+static const float A_CENTRE[NMODES] = {1.0f, 0.45f, 0.25f, 0.2f, 0.12f, 0.08f, 0.06f, 0.04f};
+static const float A_EDGE[NMODES] = {0.35f, 0.8f, 0.7f, 0.75f, 0.65f, 0.6f, 0.55f, 0.5f};
+static const float K_MEMB[NMODES] = {1.000f, 0.690f, 0.544f, 0.514f, 0.459f, 0.424f, 0.398f, 0.367f};    /* decay scale: ratio^-0.8 */
+/* loaded tabla head: near-harmonic */
+static const float R_TABLA[NMODES] = {1.0f, 2.0f, 3.01f, 4.03f, 5.05f};
+static const float A_SOFT[NMODES] = {1.0f, 0.25f, 0.08f, 0.03f, 0.01f};
+static const float A_SHARP[NMODES] = {1.0f, 0.8f, 0.65f, 0.5f, 0.4f};
+static const float K_TABLA[NMODES] = {1.000f, 0.707f, 0.576f, 0.498f, 0.445f};    /* ratio^-0.5: the harmonics ring on */
+
+typedef struct {
+    const cVoice_vtbl *vtbl;            /* +0x00 */
+    uint8_t algo, mode, velocity, note; /* +0x04 .. +0x07 (written by the firmware) */
+    uint32_t magic;                     /* +0x08 */
+    int32_t *param[4];                  /* +0x0c TUNE, DECAY, PARAM1, PARAM2 */
+    uint8_t base_pad[0xb8 - 0x1c];
+    uint8_t mute;                       /* +0xb8 (written by the firmware) */
+    uint8_t pad[3];
+    int32_t gain;                       /* +0xbc mute fade */
+    /* ---- ours ---- */
+    float hz;                           /* fundamental (TUNE and note) */
+    float amp;                          /* velocity scale */
+    /* conga */
+    float phase, env, att, dec, penv, pdec, drop, click, cenv, cdec;
+    /* modal */
+    float y1[NMODES], y2[NMODES], c[NMODES], r2[NMODES], g[NMODES], r[NMODES], a[NMODES];
+    const float *ratio;
+    int32_t nmodes;
+    float gstart, gend, genv, gdec;     /* pitch glide: from gstart to gend as genv falls 1 -> 0 */
+    float xenv, xdec, xgain, imp;       /* strike: noise burst and impulse */
+    float outg;                         /* output gain: a harder strike is louder, but not 2.5x */
+    int32_t choke, coef_age, idle_age;
+    int32_t stage, engine;
+    uint32_t rng;
+    svf_t nf;                           /* click / strike noise band-pass, follows TUNE */
+} pl_t;
+
+_Static_assert(__builtin_offsetof(pl_t, algo) == OFF_cVoice_algo, "algo");
+_Static_assert(__builtin_offsetof(pl_t, mode) == OFF_cVoice_mode, "mode");
+_Static_assert(__builtin_offsetof(pl_t, velocity) == OFF_cVoice_velocity, "velocity");
+_Static_assert(__builtin_offsetof(pl_t, note) == OFF_cVoice_accent, "note (accent)");
+_Static_assert(__builtin_offsetof(pl_t, param) == OFF_cVoice_param_ptrs, "param pointers");
+_Static_assert(__builtin_offsetof(pl_t, mute) == OFF_cVoice_mute, "mute");
+_Static_assert(__builtin_offsetof(pl_t, gain) == OFF_cVoice_gain, "gain");
+_Static_assert(sizeof(pl_t) <= 0x4000, "fits a voice-map arena");
+
+static inline float knob(const pl_t *z, int k)
+{
+    return clampf((float)*z->param[k] * (1.0f / 4095.0f), 0.0f, 1.0f);
+}
+
+/* resonator coefficients for the current glide position */
+static void modal_coefs(pl_t *z)
+{
+    float gl = z->gend + (z->gstart - z->gend) * z->genv;
+    for (int i = 0; i < z->nmodes; i++) {
+        float w = z->hz * gl * z->ratio[i] / SR;            /* cycles per sample */
+        if (w > 0.45f) {                                    /* above Nyquist's reach: silent */
+            z->c[i] = z->r2[i] = z->g[i] = 0.0f;
+            continue;
+        }
+        float sh = sin2pi(0.5f * w);                        /* cos = 1 - 2 sin^2(w/2): exact at low w */
+        z->c[i] = 2.0f * z->r[i] * (1.0f - 2.0f * sh * sh);
+        z->r2[i] = z->r[i] * z->r[i];
+        z->g[i] = z->a[i] * sin2pi(w);                     /* impulse response peak = a[i] */
+    }
+}
+
+/* ---- control (per block) ------------------------------------------------------------ */
+
+static void update(cVoice *v)
+{
+    pl_t *z = (pl_t *)v;
+    if (z->magic != MAGIC)
+        return;
+    int note = z->note ? z->note : NOTE_REF;
+    float tr = exp2f_(2.0f * knob(z, 0) - 1.0f + (float)(note - NOTE_REF) * (1.0f / 12.0f));
+    float s = knob(z, 2), h = knob(z, 3);
+    float t60 = decay_t60(knob(z, 1), T60_LO, T60_OCT);
+    z->engine = z->algo == CONGA ? CONGA : (z->algo == TABLA ? TABLA : MEMBRANE);
+    z->hz = BASE_HZ[z->engine] * tr;
+
+    if (z->engine == CONGA) {
+        float body = t60 > 0.0f ? t60 * exp2f_(-3.6f * h) : 0.0f;     /* palm mute (drone wins) */
+        z->dec = decay_mul(body);
+        z->drop = 0.05f + 0.55f * s * s;                    /* pitch drop at the start */
+        z->pdec = decay_mul(0.03f);
+        z->click = 0.8f * s * s;                            /* none at the left */
+        z->cdec = decay_mul(0.008f);
+        z->att = 1.0f - exp2f_(-2.5849625f / ((0.002f - 0.0018f * s) * SR));
+        svf_set(&z->nf, 2500.0f * tr, 1.2f);
+        return;
+    }
+
+    float damp;                                             /* Hand: damping */
+    const float *k;                                         /* upper modes decay faster */
+    if (z->engine == MEMBRANE) {
+        z->ratio = R_MEMB;
+        z->nmodes = NMODES;
+        for (int i = 0; i < NMODES; i++)
+            z->a[i] = A_CENTRE[i] + (A_EDGE[i] - A_CENTRE[i]) * s;    /* centre .. edge */
+        z->xgain = 0.05f + 0.55f * s;
+        z->xdec = decay_mul(0.003f - 0.0022f * s);
+        float loose = clampf(1.0f - 2.0f * h, 0.0f, 1.0f);              /* falls ~1 semitone */
+        z->gstart = exp2f_(loose * (1.0f / 12.0f));
+        z->gend = 1.0f;
+        z->gdec = decay_mul(0.25f);
+        damp = clampf(2.0f * h - 1.0f, 0.0f, 1.0f);
+        k = K_MEMB;
+        z->outg = 0.45f / (1.0f + 0.8f * s);
+    } else {
+        z->ratio = R_TABLA;
+        z->nmodes = 5;
+        for (int i = 0; i < 5; i++)
+            z->a[i] = A_SOFT[i] + (A_SHARP[i] - A_SOFT[i]) * s;
+        z->xgain = 0.03f + 0.5f * s;
+        z->xdec = decay_mul(0.002f - 0.0014f * s);
+        z->gstart = 1.0f;                                   /* the talking-drum swoop: up to +7 semitones */
+        z->gend = exp2f_(h * (7.0f / 12.0f));
+        z->gdec = decay_mul(0.4f);
+        damp = h;
+        k = K_TABLA;
+        z->outg = 0.75f / (1.0f + 0.5f * s);
+    }
+    float body = t60 * exp2f_(-4.0f * damp);
+    for (int i = 0; i < z->nmodes; i++)
+        z->r[i] = decay_mul(body * k[i]);                   /* body 0 (drone): every mode holds */
+    svf_set(&z->nf, z->hz * 8.0f, 0.9f);
+    modal_coefs(z);
+}
+
+static void trigger(cVoice *v)
+{
+    pl_t *z = (pl_t *)v;
+    if (z->magic != MAGIC)
+        return;
+    z->amp = (float)z->velocity * (1.0f / 127.0f);
+    if (z->engine == CONGA) {
+        z->penv = 1.0f;                                     /* phase runs on: no click */
+        z->cenv = 1.0f;
+        z->stage = ATTACK;                                  /* from the current level */
+        return;
+    }
+    z->choke = z->stage == IDLE ? 0 : CHOKE;                /* damp the ringing head first */
+    z->stage = ATTACK;                                      /* the strike is pending */
+    z->genv = 1.0f;
+    z->coef_age = 0;
+}
+
+static void init(cVoice *v)
+{
+    pl_t *z = (pl_t *)v;
+    z->magic = MAGIC;
+    z->stage = IDLE;
+    z->amp = 1.0f;
+    z->rng = 0x2545f491u;
+    z->ratio = R_MEMB;
+    update(v);
+}
+
+/* ---- audio (per sample) ---------------------------------------------------------------- */
+
+static float conga(pl_t *z)
+{
+    if (z->stage == ATTACK) {
+        z->env += (1.2f - z->env) * z->att;
+        if (z->env >= 1.0f) {
+            z->env = 1.0f;
+            z->stage = DECAY;
+        }
+    } else {
+        z->env *= z->dec;
+    }
+    z->penv *= z->pdec;
+    z->cenv *= z->cdec;
+    float y = z->env * sin2pi(z->phase) + z->click * z->cenv * svf_bp(&z->nf, noise(&z->rng), 0);
+    z->phase += clampf(z->hz * (1.0f + z->drop * z->penv), 8.0f, 12000.0f) / SR;
+    if (z->phase >= 1.0f)
+        z->phase -= 1.0f;
+    if (z->stage == DECAY && z->env < 1e-5f && z->cenv < 1e-5f) {
+        z->env = 0.0f;
+        z->stage = IDLE;
+    }
+    return 0.9f * y;
+}
+
+static float modal(pl_t *z)
+{
+    float x = 0.0f, damp = 1.0f;
+    if (z->choke > 0) {
+        z->choke--;
+        damp = 0.95f;                                       /* ~-43 dB over the 2 ms choke */
+    } else if (z->stage == ATTACK) {                        /* strike now */
+        z->stage = DECAY;
+        z->imp = 1.0f;
+        z->xenv = 1.0f;
+        z->idle_age = 0;
+    }
+    if (z->xenv > 1e-4f) {
+        x = z->imp + z->xgain * z->xenv * svf_bp(&z->nf, noise(&z->rng), 0);
+        x *= z->amp;
+        z->imp = 0.0f;
+        z->xenv *= z->xdec;
+    }
+    if (z->genv > 1e-3f) {                                  /* gliding: coefficients follow */
+        z->genv *= z->gdec;
+        if (z->coef_age-- <= 0) {
+            z->coef_age = COEF_EVERY - 1;
+            modal_coefs(z);
+        }
+    }
+    float y = 0.0f, mag = 0.0f;
+    for (int i = 0; i < z->nmodes; i++) {
+        float yn = z->c[i] * z->y1[i] - z->r2[i] * z->y2[i] + z->g[i] * x;
+        z->y2[i] = z->y1[i] * damp;
+        z->y1[i] = yn * damp;
+        y += yn;
+        mag += yn < 0.0f ? -yn : yn;
+    }
+    if (++z->idle_age >= 480) {                             /* every 10 ms: rung out? */
+        z->idle_age = 0;
+        if (mag < 1e-5f && z->xenv <= 1e-4f && z->stage == DECAY && z->choke == 0) {
+            for (int i = 0; i < NMODES; i++)
+                z->y1[i] = z->y2[i] = 0.0f;
+            z->stage = IDLE;
+        }
+    }
+    return z->outg * y;
+}
+
+static int16_t render(cVoice *v)
+{
+    pl_t *z = (pl_t *)v;
+    fw_tick_mute_fade(v);
+    if (z->magic != MAGIC || z->stage == IDLE)
+        return 0;
+    float y = z->engine == CONGA ? z->amp * conga(z) : modal(z);
+    float out = clampf(y * LEVEL, -32767.0f, 32767.0f);
+    return (int16_t)(((int32_t)out * z->gain) >> 16);
+}
+
+/* ---- vtable and construction --------------------------------------------------------- */
+
+static const char pl_name[] = "9cPlauksta";
+static const struct { const void *vptr; const char *name; } pl_typeinfo = {0, pl_name};
+static const struct {
+    const void *typeinfo;
+    cVoice_vtbl vtbl;
+} pl_vtable = {&pl_typeinfo, {trigger, init, update, render}};
+
+void pk_pl_build(uint8_t *obj, unsigned out)
+{
+    for (unsigned i = 0; i < sizeof(pl_t); i++)
+        obj[i] = 0;
+    pl_t *z = (pl_t *)obj;
+    z->vtbl = &pl_vtable.vtbl;
+    for (int k = 0; k < 4; k++)
+        z->param[k] = &FW_PARAMS[out][k];
+    z->note = NOTE_REF;
+    init((cVoice *)z);
+}

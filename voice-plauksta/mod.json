@@ -1,0 +1,15 @@
+{
+  "options": [
+    {
+      "id": "voice-plauksta",
+      "title": "Plauksta",
+      "summary": "HAND DRUMS. TOP SWITCH SELECTS 808 CONGA, MODAL MEMBRANE OR TABLA. P1 STRIKE, P2 HAND.",
+      "patches": [
+        "voice_plauksta"
+      ],
+      "code": "pl",
+      "kind": "voice",
+      "controls": []
+    }
+  ]
+}

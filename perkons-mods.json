@@ -1,7 +1,7 @@
 {
  "format": 1,
  "repo": "frankoooooooo/perkons-re-mods",
- "description": "Sequencer mods for the Perkons HD-01 (tested on hardware)",
+ "description": "Off-grid, an unquantized sequencer mod, plus Zv\u0101rgulis, a circuit-modelled hi-hat voice (808 / 909 / CR-78), and Plauksta, a hand-drum voice (808 conga / membrane / tabla), for the Perkons HD-01",
  "mods": [
   {
    "id": "off-grid",
@@ -42,6 +42,52 @@
        "frankoooooooo/perkons-re-mods:off-grid/src/m4/tempo_edit.c:.pk_axi": 16
       }
      },
+     "takeovers": {},
+     "borrows": {}
+    }
+   }
+  },
+  {
+   "id": "voice-plauksta",
+   "dir": "voice-plauksta",
+   "title": "Plauksta",
+   "summary": "HAND DRUMS. TOP SWITCH SELECTS 808 CONGA, MODAL MEMBRANE OR TABLA. P1 STRIKE, P2 HAND.",
+   "readme": "voice-plauksta/README.md",
+   "patches": [
+    "voice_plauksta"
+   ],
+   "code": "pl",
+   "kind": "voice",
+   "requires": [],
+   "conflicts": [],
+   "target": "1.3.0",
+   "controls": [],
+   "memory": {
+    "v1.3.0": {
+     "ram": {},
+     "takeovers": {},
+     "borrows": {}
+    }
+   }
+  },
+  {
+   "id": "voice-zvargulis",
+   "dir": "voice-zvargulis",
+   "title": "Zvargulis",
+   "summary": "CIRCUIT-MODELLED HI-HATS. TOP SWITCH SELECTS 808, 909 OR CR-78. P1 METAL, P2 CHARACTER.",
+   "readme": "voice-zvargulis/README.md",
+   "patches": [
+    "voice_zvargulis"
+   ],
+   "code": "zv",
+   "kind": "voice",
+   "requires": [],
+   "conflicts": [],
+   "target": "1.3.0",
+   "controls": [],
+   "memory": {
+    "v1.3.0": {
+     "ram": {},
      "takeovers": {},
      "borrows": {}
     }

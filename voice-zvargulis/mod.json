@@ -1,0 +1,15 @@
+{
+  "options": [
+    {
+      "id": "voice-zvargulis",
+      "title": "Zvargulis",
+      "summary": "CIRCUIT-MODELLED HI-HATS. TOP SWITCH SELECTS 808, 909 OR CR-78. P1 METAL, P2 CHARACTER.",
+      "patches": [
+        "voice_zvargulis"
+      ],
+      "code": "zv",
+      "kind": "voice",
+      "controls": []
+    }
+  ]
+}
