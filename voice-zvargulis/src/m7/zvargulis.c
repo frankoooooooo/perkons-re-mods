@@ -17,7 +17,9 @@
 #include "dsp_kit.h"
 
 #define NOTE_REF        36
-#define LEVEL           8000.0f
+#define LEVEL           12800.0f    /* loudest noon hit (note 36, vel 127) ~15k, like the stock engines */
+#define KNEE            16000.0f
+#define CEIL            28000.0f    /* knob corners saturate up to here, never hard-clip */
 #define MAGIC           0x5a56524cu /* 'ZVRL' */
 #define AMP_GLIDE       0.02f       /* velocity change on a ringing hat: ~1 ms */
 enum { E808 = POS1, E909 = POS2, ECR78 = POS3 };
@@ -241,7 +243,10 @@ static int16_t render(cVoice *v)
     if (z->engine == E808)
         y = tanh_(z->drive * y) / tanh_(z->drive);          /* drive inside the VCA */
     z->amp_s += (z->amp - z->amp_s) * AMP_GLIDE;
-    float out = clampf(y * z->amp_s * LEVEL, -32767.0f, 32767.0f);
+    float out = y * z->amp_s * LEVEL;
+    if (out > KNEE || out < -KNEE)                          /* soft above the knee, linear below */
+        out = out > 0.0f ? KNEE + (CEIL - KNEE) * tanh_((out - KNEE) * (1.0f / (CEIL - KNEE)))
+                         : -KNEE - (CEIL - KNEE) * tanh_((-out - KNEE) * (1.0f / (CEIL - KNEE)));
     return (int16_t)(((int32_t)out * z->gain) >> 16);
 }
 

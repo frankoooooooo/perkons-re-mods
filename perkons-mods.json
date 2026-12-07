@@ -22,7 +22,7 @@
     "v1.3.0": {
      "ram": {
       "m7code": {
-       "frankoooooooo/perkons-re-mods:voice-plauksta/src/m7/plauksta.c:code": 3900
+       "frankoooooooo/perkons-re-mods:voice-plauksta/src/m7/plauksta.c:code": 4024
       }
      },
      "takeovers": {},
@@ -49,7 +49,7 @@
     "v1.3.0": {
      "ram": {
       "m7code": {
-       "frankoooooooo/perkons-re-mods:voice-zvargulis/src/m7/zvargulis.c:code": 3900
+       "frankoooooooo/perkons-re-mods:voice-zvargulis/src/m7/zvargulis.c:code": 3972
       }
      },
      "takeovers": {},

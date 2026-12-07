@@ -17,7 +17,9 @@
 #include "dsp_kit.h"
 
 #define NOTE_REF        36
-#define LEVEL           8000.0f
+#define LEVEL           16000.0f    /* loudest noon hit (note 36, vel 127) ~15k, like the stock engines */
+#define KNEE            16000.0f
+#define CEIL            28000.0f    /* knob corners saturate up to here, never hard-clip */
 #define MAGIC           0x504c4b53u /* 'PLKS' */
 #define T60_LO          0.03f
 #define T60_OCT         6.644f      /* log2(3 s / 30 ms) */
@@ -342,7 +344,10 @@ static int16_t render(cVoice *v)
     }
     if (z->fade > 0)
         y *= (float)z->fade * (1.0f / CHOKE);
-    float out = clampf(y * LEVEL, -32767.0f, 32767.0f);
+    float out = y * LEVEL;
+    if (out > KNEE || out < -KNEE)                          /* soft above the knee, linear below */
+        out = out > 0.0f ? KNEE + (CEIL - KNEE) * tanh_((out - KNEE) * (1.0f / (CEIL - KNEE)))
+                         : -KNEE - (CEIL - KNEE) * tanh_((-out - KNEE) * (1.0f / (CEIL - KNEE)));
     return (int16_t)(((int32_t)out * z->gain) >> 16);
 }
 
